@@ -29,7 +29,7 @@ async def ai_chat(
 
     total_exp = db.query(func.sum(Expense.amount)).scalar() or 0
     exp_count = db.query(Expense).count()
-    context_parts.append(f"Total expenses: {exp_count} records totaling ${total_exp:.2f}")
+    context_parts.append(f"Total expenses: {exp_count} records totaling RM {total_exp:.2f}")
 
     emp_count = db.query(Employee).filter(Employee.is_active == True).count()
     context_parts.append(f"Active employees: {emp_count}")
