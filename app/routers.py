@@ -23,16 +23,32 @@ async def ai_chat(
     db: Session = Depends(get_db),
     _=Depends(get_current_user),
 ):
-    """Chat with business data using RAG (requires Ollama + Qdrant)."""
-    # Gather context data for the LLM
+    """Chat with business data using Gemma 4 via Ollama (with RAG context)."""
+    # Gather live business context for the LLM
     context_parts = []
 
     total_exp = db.query(func.sum(Expense.amount)).scalar() or 0
     exp_count = db.query(Expense).count()
     context_parts.append(f"Total expenses: {exp_count} records totaling RM {total_exp:.2f}")
 
-    emp_count = db.query(Employee).filter(Employee.is_active == True).count()
+    employees = db.query(Employee).filter(Employee.is_active == True).all()
+    emp_count = len(employees)
     context_parts.append(f"Active employees: {emp_count}")
+    if employees:
+        emp_details = []
+        for e in employees:
+            monthly = (e.hourly_rate or 0) * 40 * 4  # 40h/week * 4 weeks
+            parts = [f"  - {e.name or 'Unnamed'}"]
+            if e.phone:
+                parts.append(f"Phone: {e.phone}")
+            if e.email:
+                parts.append(f"Email: {e.email}")
+            parts.append(f"Role: {e.role or 'N/A'}")
+            if e.hourly_rate:
+                parts.append(f"Hourly rate: RM {e.hourly_rate:.2f}")
+            parts.append(f"Estimated monthly salary: RM {monthly:.2f}")
+            emp_details.append(" | ".join(parts))
+        context_parts.append("Employee list:\n" + "\n".join(emp_details))
 
     today_str = datetime.utcnow().strftime("%Y-%m-%d")
     present = db.query(Attendance).filter(Attendance.date == today_str).count()
@@ -48,16 +64,10 @@ async def ai_chat(
 
     context = "\n".join(context_parts)
 
-    # Try to use Ollama LLM, fall back to context-based response
-    try:
-        from services.intelligence.app.chat import get_business_chat
-        result = await get_business_chat().answer(req.query, context)
-        return AIChatResponse(**result)
-    except Exception:
-        return AIChatResponse(
-            answer=f"I can see your business data:\n\n{context}\n\nI'm a lightweight response (AI service is still loading). Full RAG chat requires Ollama and Qdrant running.",
-            context_used=True,
-        )
+    # Let BusinessChat handle the LLM call with graceful fallback
+    from services.intelligence.app.chat import get_business_chat
+    result = await get_business_chat().answer(req.query, context)
+    return AIChatResponse(**result)
 
 
 # ─── ANALYTICS ───────────────────────────────────────
@@ -282,17 +292,17 @@ def financial_summary(
 # ─── AI SERVICE HEALTH ───────────────────────────────
 
 @router.get("/ai/health")
-def ai_health():
-    """Check AI service availability."""
-    available = False
-    try:
-        from services.intelligence.app.llm import llm
-        available = llm.is_available()
-    except Exception:
-        pass
+async def ai_health():
+    """Check AI service availability (Ollama + model)."""
+    from services.intelligence.app.llm import llm
+    from common.config import ServiceSettings
+    settings = ServiceSettings()
+
+    available = await llm().is_available()
 
     return {
         "ollama_available": available,
-        "llm_model": "gemma4:e4b",
-        "embedding_model": "nomic-embed-text-v1.5",
+        "llm_model": settings.LLM_MODEL,
+        "ollama_url": settings.OLLAMA_URL,
+        "embedding_model": settings.EMBEDDING_MODEL,
     }
